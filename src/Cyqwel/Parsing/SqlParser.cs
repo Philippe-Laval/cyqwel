@@ -29,6 +29,14 @@ public static partial class SqlParser
     {
         var comma = Terms.Char(',');
         var dot = Terms.Char('.');
+
+        // Separated fails on a zero-width first value, so leading omitted parts are read before it.
+        Parser<IReadOnlyList<SqlIdentifier>> TSqlNameParts(Parser<SqlIdentifier> part) =>
+            ZeroOrMany(dot)
+                .And(Separated(dot, part.Or(Not(Not(dot)).Then(new SqlIdentifier("") { IsOmitted = true }))))
+                .Then<IReadOnlyList<SqlIdentifier>>(value =>
+                    [.. value.Item1.Select(_ => new SqlIdentifier("") { IsOmitted = true }), .. value.Item2])
+                .When((_, parts) => parts.Count <= 4 && !parts[^1].IsOmitted);
         var semicolon = Terms.Char(';');
         var leftParenthesis = Terms.Char('(');
         var rightParenthesis = Terms.Char(')');
@@ -263,11 +271,8 @@ public static partial class SqlParser
         var tableIdentifierParts = Separated(dot, tableIdentifier);
         if (syntax.SupportsTSqlExtensions)
         {
-            var omittedPart = Not(Not(dot)).Then(new SqlIdentifier("") { IsOmitted = true });
-            identifierParts = Separated(dot, simpleIdentifier.Or(omittedPart))
-                .When((_, parts) => parts.Count <= 4 && !parts[^1].IsOmitted);
-            tableIdentifierParts = Separated(dot, tableIdentifier.Or(omittedPart))
-                .When((_, parts) => parts.Count <= 4 && !parts[^1].IsOmitted);
+            identifierParts = TSqlNameParts(simpleIdentifier);
+            tableIdentifierParts = TSqlNameParts(tableIdentifier);
         }
 
         var tableName = tableIdentifierParts.Then(parts => new TableName(parts));
@@ -387,8 +392,7 @@ public static partial class SqlParser
                 .Or(REPLACE.Then(new SqlIdentifier("REPLACE")))
             : simpleIdentifier;
         var functionName = syntax.SupportsTSqlExtensions
-            ? Separated(dot, functionIdentifier.Or(Not(Not(dot)).Then(new SqlIdentifier("") { IsOmitted = true })))
-                .When((_, parts) => parts.Count <= 4 && !parts[^1].IsOmitted)
+            ? TSqlNameParts(functionIdentifier)
             : simpleIdentifier.Then<IReadOnlyList<SqlIdentifier>>(name => [name]);
         var functionCore = functionName
             .And(Between(leftParenthesis, functionArguments, rightParenthesis))
@@ -828,7 +832,8 @@ public static partial class SqlParser
                 .Then(value => (Start: value.Item1, End: (WindowFrameBound?)value.Item2))
                 .Or(windowFrameBound.Then(value => (Start: value, End: (WindowFrameBound?)null))))
             .Then(value => new WindowFrame(value.Item1, value.Item2.Start, value.Item2.End));
-        var baseWindowIdentifier = Not(PARTITION).SkipAnd(simpleIdentifier);
+        // "GROUPS 1 PRECEDING" is a frame, while "groups ORDER BY x" extends a window named groups.
+        var baseWindowIdentifier = Not(PARTITION).SkipAnd(Not(windowFrame)).SkipAnd(simpleIdentifier);
         var namedWindowSpecification = baseWindowIdentifier
             .And(windowPartitionBy.Optional())
             .And(windowOrderBy.Optional())
@@ -1640,7 +1645,8 @@ public static partial class SqlParser
             : Fail<TableConstraint>();
         var indexTableElement = constraintName
             .And(UNIQUE.Optional())
-            .And(KEY.Then(true).Or(INDEX.Then(false)))
+            // "key VARCHAR(10)" is a column named key: index columns are never bare sizes.
+            .And(KEY.Then(true).Or(INDEX.Then(false)).AndSkip(Not(simpleIdentifier.And(dataTypeArguments))))
             .And(simpleIdentifier.Optional())
             .And(clustering)
             .And(Between(leftParenthesis, Separated(comma, indexColumn), rightParenthesis))
@@ -2498,8 +2504,7 @@ public static partial class SqlParser
         return document.WithComments(comments => comments
             .WithWhiteSpaceOrNewLine()
             .WithSingleLine("--")
-            .WithMultiLine("/*", "*/"))
-            .Compile();
+            .WithMultiLine("/*", "*/"));
     }
 
     public static SqlDocument Parse(
@@ -2709,25 +2714,24 @@ public static partial class SqlParser
             "OR", "NOT", "BETWEEN", "IN", "IS", "LIKE", "TRUE", "FALSE", "NULL",
             "EXISTS", "CASE", "WHEN", "THEN", "ELSE", "END", "CAST", "INSERT", "INTO",
             "VALUES", "UPDATE", "SET", "DELETE",
-            "DEFAULT", "COLLATE", "EXTRACT", "INTERVAL", "TRY_CAST", "FILTER", "WITHIN",
-            "WINDOW", "QUALIFY", "RANGE", "GROUPS", "UNBOUNDED", "PRECEDING", "CURRENT", "FOLLOWING",
-            "UNKNOWN", "USING", "NATURAL", "MERGE", "MATCHED",
-            "CREATE", "ALTER", "DROP", "TRUNCATE", "TABLE", "TEMPORARY", "IF", "REPLACE",
-            "VIEW", "INDEX", "UNIQUE", "SEQUENCE", "COLUMN", "CONSTRAINT", "PRIMARY", "KEY",
-            "FOREIGN", "REFERENCES", "CHECK", "CASCADE", "RESTRICT", "NO", "ACTION", "RENAME",
-            "TO", "TYPE", "GENERATED", "ALWAYS", "IDENTITY", "VIRTUAL", "STORED", "ADD",
-            "CYCLE", "CACHE", "MINVALUE", "MAXVALUE", "INCREMENT",
+            "DEFAULT", "COLLATE", "EXTRACT", "INTERVAL", "TRY_CAST", "WITHIN",
+            "WINDOW", "QUALIFY", "RANGE", "CURRENT",
+            "USING", "NATURAL", "MERGE",
+            "CREATE", "ALTER", "DROP", "TRUNCATE", "TABLE", "IF", "REPLACE",
+            "UNIQUE", "COLUMN", "CONSTRAINT", "PRIMARY",
+            "FOREIGN", "REFERENCES", "CHECK", "TO",
         };
+
+        words.UnionWith(syntax.ReservedClauseKeywords);
 
         if (syntax.SupportsTop)
         {
-            words.UnionWith(["TOP", "PERCENT", "TIES"]);
+            words.UnionWith(["TOP", "PERCENT"]);
         }
 
         if (syntax.SupportsTSqlExtensions)
         {
-            words.UnionWith(["APPLY", "FOR", "OPTION", "PIVOT", "UNPIVOT", "HASH", "LOOP", "ANY", "SOME", "TABLESAMPLE"]);
-            words.Remove("ACTION");
+            words.UnionWith(["APPLY", "FOR", "OPTION", "PIVOT", "UNPIVOT", "LOOP", "ANY", "SOME", "TABLESAMPLE"]);
         }
 
         if (syntax.SupportsLimit || syntax.SupportsLimitComma)
@@ -2742,7 +2746,7 @@ public static partial class SqlParser
 
         if (syntax.SupportsOffsetFetch)
         {
-            words.UnionWith(["ROW", "ROWS", "FETCH", "NEXT", "FIRST", "ONLY"]);
+            words.UnionWith(["ROW", "ROWS", "FETCH"]);
         }
 
         if (syntax.SupportsReturning) words.Add("RETURNING");
@@ -2755,28 +2759,13 @@ public static partial class SqlParser
             words.UnionWith(["CONNECT", "START", "NOCYCLE", "PRIOR", "CONNECT_BY_ROOT", "SIBLINGS"]);
         }
 
-        if (syntax.SupportsExplainOptions)
-        {
-            words.UnionWith(["EXPLAIN", "ANALYZE"]);
-        }
-
-        if (syntax.SupportsCreateViewSecurity)
-        {
-            words.UnionWith(["SQL", "SECURITY", "DEFINER", "INVOKER"]);
-        }
-
         if (syntax.SupportsStoredProcedures || syntax.SupportsAnonymousProceduralBlocks)
         {
             words.UnionWith([
                 "PROCEDURE", "EXEC", "EXECUTE", "BEGIN", "ATOMIC", "DECLARE",
-                "OUTPUT", "OUT", "INOUT", "LANGUAGE", "RETURN", "LEAVE",
+                "OUTPUT", "RETURN", "LEAVE",
                 "WHILE", "LOOP", "DO", "BREAK", "CONTINUE", "EXIT", "ITERATE",
             ]);
-        }
-
-        if (syntax.SupportsNullOrdering)
-        {
-            words.UnionWith(["NULLS", "FIRST", "LAST"]);
         }
 
         if (syntax.SupportsTSqlExtensions)
