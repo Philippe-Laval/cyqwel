@@ -4,6 +4,17 @@ namespace Cyqwel.Visitors;
 
 public static class SqlTraversal
 {
+    /// <summary>Returns the direct child nodes of <paramref name="node"/>, in syntactic order.</summary>
+    public static IEnumerable<SqlNode> Children(this SqlNode node)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        return SqlNodeChildren.Get(node);
+    }
+
+    /// <summary>Returns the nodes of the subtree that have no children.</summary>
+    public static IEnumerable<SqlNode> Leaves(this SqlNode node) =>
+        node.BreadthFirst().Where(static n => !SqlNodeChildren.Get(n).Any());
+
     public static IEnumerable<SqlNode> DescendantsAndSelf(this SqlNode node)
     {
         ArgumentNullException.ThrowIfNull(node);
