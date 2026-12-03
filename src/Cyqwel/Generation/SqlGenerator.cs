@@ -819,6 +819,8 @@ public sealed partial class SqlGenerator
                 if (join.Hint is not null) RequireTSql("local join hints");
                 var joinText = join.Kind switch
                 {
+                    // Simple join kinds for Spider SQL parser compatibility : JOIN
+                    JoinKind.Simple => "JOIN",
                     JoinKind.Inner => "INNER JOIN",
                     JoinKind.Left => "LEFT JOIN",
                     JoinKind.Right => "RIGHT JOIN",

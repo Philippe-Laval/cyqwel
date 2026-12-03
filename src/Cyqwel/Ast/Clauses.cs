@@ -36,6 +36,8 @@ public sealed record DerivedTable(SqlQuery Query, SqlIdentifier Alias) : TableSo
 
 public enum JoinKind
 {
+    // Simple join kinds for Spider SQL parser compatibility : JOIN
+    Simple,
     Inner,
     Left,
     Right,
